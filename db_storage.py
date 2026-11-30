@@ -121,15 +121,71 @@ def verificar_alerta_validade(data_validade_str: str | None) -> str:
     return f"🟢 Válido ({dias} dias)"
 
 
-def _gerar_com_modelo_disponivel(client, contents, config):
-    modelos_tentativa = [
+def _prioridade_modelo(nome: str) -> tuple:
+    nome_low = nome.lower()
+    match = re.match(r"^gemini-(\d+)(?:\.(\d+))?-flash(.*)$", nome_low)
+    if match:
+        major = int(match.group(1))
+        minor = int(match.group(2) or 0)
+        sufixo = match.group(3) or ""
+        penalidade = 0
+        if "lite" in sufixo:
+            penalidade = 1
+        elif "preview" in sufixo or "exp" in sufixo:
+            penalidade = 2
+        return (0, penalidade, -major, -minor, nome_low)
+    return (1, 0, 0, 0, nome_low)
+
+
+def _listar_modelos_flash(client) -> list[str]:
+    padrao = [
+        "gemini-3.8-flash",
         "gemini-3.0-flash",
         "gemini-3-flash-preview",
+        "gemini-2.5-flash-lite",
         "gemini-flash-latest",
     ]
+    bloqueados = (
+        "tts",
+        "audio",
+        "image",
+        "embedding",
+        "live",
+        "omni",
+        "robotics",
+        "computer-use",
+    )
+
+    encontrados = []
+    try:
+        for m in client.models.list():
+            nome = (getattr(m, "name", "") or "").replace("models/", "").strip()
+            nome_low = nome.lower()
+            acoes = getattr(m, "supported_actions", None) or []
+            if (
+                "flash" in nome_low
+                and nome_low != "gemini-2.5-flash"
+                and not any(b in nome_low for b in bloqueados)
+                and (not acoes or "generateContent" in acoes)
+            ):
+                encontrados.append(nome)
+    except Exception:
+        pass
+
+    ordenados = sorted(set(encontrados), key=_prioridade_modelo)
+    lista_final = []
+    for nome in ordenados + padrao:
+        if nome not in lista_final:
+            lista_final.append(nome)
+    return lista_final[:6]
+
+
+def _gerar_com_modelo_disponivel(client, contents, config):
+    modelos = _listar_modelos_flash(client)
+    erros_cota = []
     ultimo_erro = None
 
-    for modelo in modelos_tentativa:
+    for modelo in modelos:
         try:
             return client.models.generate_content(
                 model=modelo,
@@ -138,38 +194,20 @@ def _gerar_com_modelo_disponivel(client, contents, config):
             )
         except Exception as e:
             ultimo_erro = e
-            if "404" not in str(e) and "NOT_FOUND" not in str(e):
-                raise
+            msg = str(e)
+            if "404" in msg or "NOT_FOUND" in msg:
+                continue
+            if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                erros_cota.append(modelo)
+                continue
+            raise
 
-    # Se nenhum dos nomes padrão responder, localiza automaticamente o modelo Flash ativo na conta
-    try:
-        candidatos = []
-        bloqueados = ("tts", "audio", "image", "embedding", "live", "2.5-flash")
-        for m in client.models.list():
-            nome = (getattr(m, "name", "") or "").replace("models/", "")
-            nome_low = nome.lower()
-            acoes = getattr(m, "supported_actions", None) or []
-            if (
-                "flash" in nome_low
-                and not any(b in nome_low for b in bloqueados)
-                and (not acoes or "generateContent" in acoes)
-                and nome not in modelos_tentativa
-            ):
-                candidatos.append(nome)
-
-        for nome_modelo in sorted(candidatos, reverse=True):
-            try:
-                return client.models.generate_content(
-                    model=nome_modelo,
-                    contents=contents,
-                    config=config,
-                )
-            except Exception as e:
-                ultimo_erro = e
-                if "404" not in str(e) and "NOT_FOUND" not in str(e):
-                    raise
-    except Exception:
-        pass
+    if erros_cota:
+        testados = ", ".join(erros_cota)
+        raise RuntimeError(
+            f"Sem cota gratuita disponível nos modelos testados ({testados}). "
+            "Verifique o plano/faturamento da chave no Google AI Studio (aistudio.google.com/apikey)."
+        )
 
     raise ultimo_erro
 
