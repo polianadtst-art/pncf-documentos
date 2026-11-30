@@ -121,6 +121,59 @@ def verificar_alerta_validade(data_validade_str: str | None) -> str:
     return f"🟢 Válido ({dias} dias)"
 
 
+def _gerar_com_modelo_disponivel(client, contents, config):
+    modelos_tentativa = [
+        "gemini-3.0-flash",
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
+    ]
+    ultimo_erro = None
+
+    for modelo in modelos_tentativa:
+        try:
+            return client.models.generate_content(
+                model=modelo,
+                contents=contents,
+                config=config,
+            )
+        except Exception as e:
+            ultimo_erro = e
+            if "404" not in str(e) and "NOT_FOUND" not in str(e):
+                raise
+
+    # Se nenhum dos nomes padrão responder, localiza automaticamente o modelo Flash ativo na conta
+    try:
+        candidatos = []
+        bloqueados = ("tts", "audio", "image", "embedding", "live", "2.5-flash")
+        for m in client.models.list():
+            nome = (getattr(m, "name", "") or "").replace("models/", "")
+            nome_low = nome.lower()
+            acoes = getattr(m, "supported_actions", None) or []
+            if (
+                "flash" in nome_low
+                and not any(b in nome_low for b in bloqueados)
+                and (not acoes or "generateContent" in acoes)
+                and nome not in modelos_tentativa
+            ):
+                candidatos.append(nome)
+
+        for nome_modelo in sorted(candidatos, reverse=True):
+            try:
+                return client.models.generate_content(
+                    model=nome_modelo,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as e:
+                ultimo_erro = e
+                if "404" not in str(e) and "NOT_FOUND" not in str(e):
+                    raise
+    except Exception:
+        pass
+
+    raise ultimo_erro
+
+
 def analisar_documento_pncf(
     file_bytes: bytes,
     mime_type: str,
@@ -180,8 +233,8 @@ Responda EXCLUSIVAMENTE em JSON válido com esta estrutura:
 }}
 """
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
+    response = _gerar_com_modelo_disponivel(
+        client=client,
         contents=[
             types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
             prompt,
