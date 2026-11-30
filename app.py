@@ -10,6 +10,7 @@ from db_storage import (
     gerar_url_visualizacao,
     gerar_dossie_zip,
     verificar_alerta_validade,
+    analisar_documento_pncf,
 )
 
 st.set_page_config(page_title="PNCF - Análise e Arquivamento", layout="wide")
@@ -136,6 +137,15 @@ with aba_lista:
     grupos = ["1. Proponente", "2. Vendedor", "3. Imóvel", "4. Técnico / UTE"]
     abas_grupos = st.tabs(grupos + ["📱 Pendências WhatsApp"])
 
+    status_opcoes = [
+        "Pendente",
+        "Em Análise",
+        "Aprovado",
+        "Reprovado",
+        "Vencido",
+        "Não se aplica",
+    ]
+
     for idx, grupo in enumerate(grupos):
         with abas_grupos[idx]:
             docs_grupo = [
@@ -146,72 +156,144 @@ with aba_lista:
                 alerta = verificar_alerta_validade(doc.get("data_validade"))
                 titulo_exp = f"**{cat['nome_documento']}** — Status: `{doc['status']}` {alerta}"
 
+                val_atual = (
+                    date.fromisoformat(doc["data_validade"])
+                    if doc.get("data_validade")
+                    else None
+                )
+                status_inicial = doc["status"] if doc["status"] in status_opcoes else "Pendente"
+
+                st.session_state.setdefault(f"st_{doc['id']}", status_inicial)
+                st.session_state.setdefault(f"val_{doc['id']}", val_atual)
+                st.session_state.setdefault(f"obs_{doc['id']}", doc.get("observacao_analise") or "")
+
                 with st.expander(titulo_exp):
                     c1, c2 = st.columns([1, 1])
 
-                    # Coluna esquerda: Upload e Visualização
+                    # Coluna esquerda: Upload, Visualização e Análise Automática IA
                     with c1:
                         if doc.get("storage_path"):
                             url = gerar_url_visualizacao(doc["storage_path"])
-                            st.markdown(
-                                f"📄 Arquivo atual: [{doc.get('nome_arquivo_original', 'Abrir documento')}]({url})"
-                            )
+                            if url:
+                                st.markdown(
+                                    f"📄 Arquivo atual: [{doc.get('nome_arquivo_original', 'Abrir documento')}]({url})"
+                                )
                         arquivo = st.file_uploader(
                             "Anexar/Substituir arquivo (PDF, JPG, PNG)",
                             type=["pdf", "jpg", "jpeg", "png"],
                             key=f"up_{doc['id']}",
                         )
 
+                        if arquivo is not None:
+                            assinatura_arq = f"{arquivo.name}_{arquivo.size}"
+                            chave_ultimo = f"ultimo_arq_{doc['id']}"
+                            chave_ia = f"analise_ia_{doc['id']}"
+
+                            if st.session_state.get(chave_ultimo) != assinatura_arq:
+                                ext = arquivo.name.split(".")[-1].lower()
+                                mime_map = {
+                                    "pdf": "application/pdf",
+                                    "jpg": "image/jpeg",
+                                    "jpeg": "image/jpeg",
+                                    "png": "image/png",
+                                }
+                                mime_type = arquivo.type or mime_map.get(
+                                    ext, "application/octet-stream"
+                                )
+                                with st.spinner("🤖 Analisando documento pelos critérios do PNCF..."):
+                                    try:
+                                        resultado = analisar_documento_pncf(
+                                            arquivo.getvalue(),
+                                            mime_type,
+                                            cat["nome_documento"],
+                                            grupo,
+                                            proc,
+                                        )
+                                    except Exception as e:
+                                        resultado = {
+                                            "erro": f"Não foi possível concluir a análise automática: {e}"
+                                        }
+
+                                st.session_state[chave_ultimo] = assinatura_arq
+                                st.session_state[chave_ia] = resultado
+
+                                if resultado and not resultado.get("erro"):
+                                    st_sug = resultado.get("status_sugerido")
+                                    if st_sug in status_opcoes:
+                                        st.session_state[f"st_{doc['id']}"] = st_sug
+                                    val_sug = resultado.get("data_validade")
+                                    if val_sug and isinstance(val_sug, str):
+                                        try:
+                                            st.session_state[f"val_{doc['id']}"] = date.fromisoformat(
+                                                val_sug
+                                            )
+                                        except ValueError:
+                                            pass
+                                    resumo = (resultado.get("resumo_analise") or "").strip()
+                                    if resumo:
+                                        st.session_state[f"obs_{doc['id']}"] = resumo
+
+                            resultado_ia = st.session_state.get(chave_ia)
+                            if resultado_ia:
+                                if resultado_ia.get("erro"):
+                                    st.warning(resultado_ia["erro"])
+                                else:
+                                    if resultado_ia.get("compativel_pncf"):
+                                        st.success(
+                                            f"✅ Conforme PNCF: {resultado_ia.get('resumo_analise', '')}"
+                                        )
+                                    else:
+                                        st.error(
+                                            f"⚠️ Atenção PNCF: {resultado_ia.get('resumo_analise', '')}"
+                                        )
+                                    if resultado_ia.get("pontos_ok"):
+                                        st.markdown(
+                                            "**Pontos conformes:**\n"
+                                            + "\n".join(f"- {p}" for p in resultado_ia["pontos_ok"])
+                                        )
+                                    if resultado_ia.get("pendencias"):
+                                        st.markdown(
+                                            "**Pendências / Alertas:**\n"
+                                            + "\n".join(f"- {p}" for p in resultado_ia["pendencias"])
+                                        )
+
                     # Coluna direita: Status, Validade e Observação
                     with c2:
-                        status_opcoes = [
-                            "Pendente",
-                            "Em Análise",
-                            "Aprovado",
-                            "Reprovado",
-                            "Vencido",
-                            "Não se aplica",
-                        ]
                         novo_status = st.selectbox(
                             "Status",
                             status_opcoes,
-                            index=status_opcoes.index(doc["status"]),
                             key=f"st_{doc['id']}",
-                        )
-                        val_atual = (
-                            date.fromisoformat(doc["data_validade"])
-                            if doc.get("data_validade")
-                            else None
                         )
                         nova_validade = st.date_input(
                             "Data de Validade (se aplicável)",
-                            value=val_atual,
                             format="DD/MM/YYYY",
                             key=f"val_{doc['id']}",
                         )
                         obs = st.text_input(
                             "Observação da Análise",
-                            value=doc.get("observacao_analise") or "",
                             key=f"obs_{doc['id']}",
                         )
 
                     if st.button("💾 Salvar Alterações", key=f"btn_{doc['id']}"):
-                        payload = {
-                            "status": novo_status,
-                            "data_validade": nova_validade.isoformat() if nova_validade else None,
-                            "observacao_analise": obs.strip() or None,
-                            "analisado_por": st.session_state.usuario,
-                        }
-                        if arquivo is not None:
-                            caminho = upload_documento(
-                                cpf_limpo, grupo, cat["nome_documento"], arquivo
-                            )
-                            payload["storage_path"] = caminho
-                            payload["nome_arquivo_original"] = arquivo.name
+                        try:
+                            payload = {
+                                "status": novo_status,
+                                "data_validade": nova_validade.isoformat() if nova_validade else None,
+                                "observacao_analise": obs.strip() or None,
+                                "analisado_por": st.session_state.usuario,
+                            }
+                            if arquivo is not None:
+                                caminho = upload_documento(
+                                    cpf_limpo, grupo, cat["nome_documento"], arquivo
+                                )
+                                payload["storage_path"] = caminho
+                                payload["nome_arquivo_original"] = arquivo.name
 
-                        atualizar_documento(doc["id"], payload)
-                        st.success("Documento atualizado!")
-                        st.rerun()
+                            atualizar_documento(doc["id"], payload)
+                            st.success("Documento salvo com sucesso!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro ao salvar/enviar documento: {e}")
 
     # Aba final: Texto pronto para WhatsApp
     with abas_grupos[-1]:
