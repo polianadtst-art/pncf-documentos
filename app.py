@@ -14,19 +14,27 @@ from db_storage import (
 
 st.set_page_config(page_title="PNCF - Análise e Arquivamento", layout="wide")
 
-# --- LOGIN SIMPLES ---
+# --- ESTADOS INICIAIS ---
 if "autenticado" not in st.session_state:
     st.session_state.autenticado = False
+if "form_novo_key" not in st.session_state:
+    st.session_state.form_novo_key = 0
+if "msg_sucesso_novo" not in st.session_state:
+    st.session_state.msg_sucesso_novo = False
 
+# --- LOGIN SIMPLES ---
 if not st.session_state.autenticado:
     st.title("📂 Regularize | Análise e Arquivamento PNCF")
     with st.form("login"):
         email = st.text_input("E-mail")
         senha = st.text_input("Senha", type="password")
         if st.form_submit_button("Entrar"):
-            if email == st.secrets["ADMIN_EMAIL"] and senha == st.secrets["ADMIN_PASSWORD"]:
+            if (
+                email.strip() == st.secrets["ADMIN_EMAIL"].strip()
+                and senha.strip() == st.secrets["ADMIN_PASSWORD"].strip()
+            ):
                 st.session_state.autenticado = True
-                st.session_state.usuario = email
+                st.session_state.usuario = email.strip()
                 st.rerun()
             else:
                 st.error("E-mail ou senha incorretos.")
@@ -39,7 +47,16 @@ aba_lista, aba_novo = st.tabs(["📋 Dossiês e Análise", "➕ Novo Processo PN
 # --- ABA 2: NOVO PROCESSO ---
 with aba_novo:
     st.subheader("Cadastrar Novo Dossiê")
-    with st.form("form_novo_processo", clear_on_submit=True):
+
+    if st.session_state.msg_sucesso_novo:
+        st.success("Dossiê criado com sucesso! Acesse a aba '📋 Dossiês e Análise'.")
+        st.session_state.msg_sucesso_novo = False
+
+    with st.form(
+        f"form_novo_processo_{st.session_state.form_novo_key}",
+        clear_on_submit=False,
+        enter_to_submit=False,
+    ):
         col1, col2 = st.columns(2)
         proponente_nome = col1.text_input("Nome do Proponente *")
         proponente_cpf = col2.text_input("CPF do Proponente *", placeholder="000.000.000-00")
@@ -49,12 +66,15 @@ with aba_novo:
         municipio = col4.text_input("Município / UF *", placeholder="Ex: Poços de Caldas - MG")
 
         col5, col6, col7 = st.columns(3)
-        linha_pncf = col5.selectbox("Linha PNCF *", ["PNCF Social", "PNCF Mais", "PNCF Jovem", "PNCF Empreendedor"])
+        linha_pncf = col5.selectbox(
+            "Linha PNCF *",
+            ["PNCF Social", "PNCF Mais", "PNCF Jovem", "PNCF Empreendedor"],
+        )
         imovel_nome = col6.text_input("Nome do Imóvel")
         vendedor_nome = col7.text_input("Nome do Vendedor")
 
         if st.form_submit_button("Criar Dossiê e Gerar Checklist"):
-            if not proponente_nome or not proponente_cpf or not municipio:
+            if not proponente_nome.strip() or not proponente_cpf.strip() or not municipio.strip():
                 st.warning("Preencha os campos obrigatórios (*).")
             else:
                 criar_processo({
@@ -67,17 +87,21 @@ with aba_novo:
                     "vendedor_nome": vendedor_nome.strip() or None,
                     "responsavel": st.session_state.usuario,
                 })
-                st.success("Dossiê criado com sucesso! Acesse a aba 'Dossiês e Análise'.")
+                st.session_state.form_novo_key += 1
+                st.session_state.msg_sucesso_novo = True
                 st.rerun()
 
 # --- ABA 1: LISTA E ANÁLISE ---
 with aba_lista:
     processos = listar_processos()
     if not processos:
-        st.info("Nenhum processo cadastrado ainda. Crie o primeiro na aba 'Novo Processo PNCF'.")
+        st.info("Nenhum processo cadastrado ainda. Crie o primeiro na aba '➕ Novo Processo PNCF'.")
         st.stop()
 
-    opcoes = {f"{p['proponente_nome']} ({p['proponente_cpf']}) - {p['municipio']}": p for p in processos}
+    opcoes = {
+        f"{p['proponente_nome']} ({p['proponente_cpf']}) - {p['municipio']}": p
+        for p in processos
+    }
     selecao = st.selectbox("Selecione o Dossiê para Análise:", list(opcoes.keys()))
     proc = opcoes[selecao]
     cpf_limpo = re.sub(r"\D", "", proc["proponente_cpf"])
@@ -114,7 +138,9 @@ with aba_lista:
 
     for idx, grupo in enumerate(grupos):
         with abas_grupos[idx]:
-            docs_grupo = [d for d in documentos if d["pncf_catalogo_documentos"]["grupo"] == grupo]
+            docs_grupo = [
+                d for d in documentos if d["pncf_catalogo_documentos"]["grupo"] == grupo
+            ]
             for doc in docs_grupo:
                 cat = doc["pncf_catalogo_documentos"]
                 alerta = verificar_alerta_validade(doc.get("data_validade"))
@@ -127,7 +153,9 @@ with aba_lista:
                     with c1:
                         if doc.get("storage_path"):
                             url = gerar_url_visualizacao(doc["storage_path"])
-                            st.markdown(f"📄 Arquivo atual: [{doc.get('nome_arquivo_original', 'Abrir documento')}]({url})")
+                            st.markdown(
+                                f"📄 Arquivo atual: [{doc.get('nome_arquivo_original', 'Abrir documento')}]({url})"
+                            )
                         arquivo = st.file_uploader(
                             "Anexar/Substituir arquivo (PDF, JPG, PNG)",
                             type=["pdf", "jpg", "jpeg", "png"],
@@ -136,14 +164,25 @@ with aba_lista:
 
                     # Coluna direita: Status, Validade e Observação
                     with c2:
-                        status_opcoes = ["Pendente", "Em Análise", "Aprovado", "Reprovado", "Vencido", "Não se aplica"]
+                        status_opcoes = [
+                            "Pendente",
+                            "Em Análise",
+                            "Aprovado",
+                            "Reprovado",
+                            "Vencido",
+                            "Não se aplica",
+                        ]
                         novo_status = st.selectbox(
                             "Status",
                             status_opcoes,
                             index=status_opcoes.index(doc["status"]),
                             key=f"st_{doc['id']}",
                         )
-                        val_atual = date.fromisoformat(doc["data_validade"]) if doc.get("data_validade") else None
+                        val_atual = (
+                            date.fromisoformat(doc["data_validade"])
+                            if doc.get("data_validade")
+                            else None
+                        )
                         nova_validade = st.date_input(
                             "Data de Validade (se aplicável)",
                             value=val_atual,
@@ -164,7 +203,9 @@ with aba_lista:
                             "analisado_por": st.session_state.usuario,
                         }
                         if arquivo is not None:
-                            caminho = upload_documento(cpf_limpo, grupo, cat["nome_documento"], arquivo)
+                            caminho = upload_documento(
+                                cpf_limpo, grupo, cat["nome_documento"], arquivo
+                            )
                             payload["storage_path"] = caminho
                             payload["nome_arquivo_original"] = arquivo.name
 
@@ -175,14 +216,21 @@ with aba_lista:
     # Aba final: Texto pronto para WhatsApp
     with abas_grupos[-1]:
         st.subheader("Resumo de Pendências para Enviar ao Produtor")
-        lista_pend = [d for d in documentos if d["status"] in ("Pendente", "Reprovado", "Vencido")]
+        lista_pend = [
+            d for d in documentos if d["status"] in ("Pendente", "Reprovado", "Vencido")
+        ]
         if not lista_pend:
             st.success("Nenhuma pendência! Dossiê pronto.")
         else:
-            linhas = [f"Olá, {proc['proponente_nome']}! Tudo bem?", "Segue a lista de documentos pendentes para o processo do PNCF:\n"]
+            linhas = [
+                f"Olá, {proc['proponente_nome']}! Tudo bem?",
+                "Segue a lista de documentos pendentes para o processo do PNCF:\n",
+            ]
             for d in lista_pend:
                 nome = d["pncf_catalogo_documentos"]["nome_documento"]
                 motivo = f" ({d['observacao_analise']})" if d.get("observacao_analise") else ""
                 linhas.append(f"- {nome}{motivo}")
-            linhas.append("\nPode enviar por aqui mesmo (foto legível ou PDF). Qualquer dúvida estou à disposição!")
+            linhas.append(
+                "\nPode enviar por aqui mesmo (foto legível ou PDF). Qualquer dúvida estou à disposição!"
+            )
             st.code("\n".join(linhas), language=None)
