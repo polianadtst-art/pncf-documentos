@@ -1,6 +1,7 @@
 import io
 import json
 import re
+import time
 import unicodedata
 import zipfile
 from datetime import date
@@ -183,6 +184,7 @@ def _listar_modelos_flash(client) -> list[str]:
 def _gerar_com_modelo_disponivel(client, contents, config):
     modelos = _listar_modelos_flash(client)
     erros_cota = []
+    erros_temporarios = []
     ultimo_erro = None
 
     for modelo in modelos:
@@ -200,7 +202,33 @@ def _gerar_com_modelo_disponivel(client, contents, config):
             if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
                 erros_cota.append(modelo)
                 continue
+            if (
+                "503" in msg
+                or "UNAVAILABLE" in msg
+                or "500" in msg
+                or "INTERNAL" in msg
+                or "high demand" in msg.lower()
+            ):
+                erros_temporarios.append(modelo)
+                time.sleep(1.5)
+                continue
             raise
+
+    # Se todos falharam por sobrecarga temporária (503), faz uma nova tentativa no primeiro modelo
+    if erros_temporarios:
+        time.sleep(2.5)
+        try:
+            return client.models.generate_content(
+                model=erros_temporarios[0],
+                contents=contents,
+                config=config,
+            )
+        except Exception:
+            raise RuntimeError(
+                "Os servidores da IA estão com pico momentâneo de acessos (503). "
+                "Aguarde alguns segundos, atualize a página (F5) e anexe o arquivo novamente, "
+                "ou clique em Salvar Alterações para guardar o documento mesmo sem a análise."
+            )
 
     if erros_cota:
         testados = ", ".join(erros_cota)
