@@ -1,5 +1,5 @@
 # ============================================================================
-# ARQUIVO: doc_analyzer.py (Versão 2.0 PNCF — Regularize Assessoria Rural)
+# ARQUIVO: doc_analyzer.py (Versão 5.0 PNCF — Análise Rápida em Lote & Relatório de Pendências)
 # O QUE ESTE ARQUIVO FAZ:
 #   - Auto-identificação rápida de PDFs/JPGs/PNGs nos 33 documentos oficiais PNCF
 #   - Motor determinístico instantâneo de enquadramento PNCF 2026 + sugestão
@@ -487,18 +487,92 @@ def avaliar_enquadramento_pncf(dossie, docs_anexados=None, params_override=None)
     if dossie.get("imovel_origem_reforma_pncf") and not dossie.get("beneficiario_unico_area_total") and not dossie.get("sucessao_rural"):
         impedimentos.append("Ofício Circular MDA nº 6/2025: Imóvel oriundo de Reforma Agrária/PNCF deve ir integralmente a beneficiário único (salvo sucessão rural).")
 
-    # 8. Documentos
+    # 7b. Validação de Cônjuge (quando Casado ou União Estável)
+    ec_norm = _norm_txt(dossie.get("beneficiario_estado_civil"))
+    if "CASAD" in ec_norm or "UNIAO ESTAVEL" in ec_norm:
+        falt_conj = []
+        if not str(dossie.get("conjuge_nome") or "").strip():
+            falt_conj.append("Nome do Cônjuge")
+        if not str(dossie.get("conjuge_cpf") or "").strip():
+            falt_conj.append("CPF do Cônjuge")
+        if falt_conj:
+            alertas.append(f"Estado civil '{dossie.get('beneficiario_estado_civil')}': preencha {' e '.join(falt_conj)} (obrigatório para CNIS/CTPS/TRE e análise PNCF).")
+        else:
+            itens_ok.append("Dados do cônjuge/companheiro(a) (Nome e CPF) informados.")
+
+    # 8. Documentos (detalhando exatamente quais estão vencidos, reprovados, ressalva ou a vencer)
     eh_pj = "PJ" in _norm_txt(dossie.get("vendedor_tipo")) or "JUR" in _norm_txt(dossie.get("vendedor_tipo"))
     tipos_an = {}
     docs_venc, docs_rep = [], []
+    docs_vencidos_detalhes, docs_reprovados_detalhes = [], []
+    docs_ressalva_detalhes, docs_a_vencer_detalhes = [], []
+
     for d in docs_anexados:
-        t = d.get("tipo_documento") or ""
+        t = d.get("tipo_documento") or "Documento"
+        arq_n = d.get("nome_arquivo") or ""
+        grp_cod = d.get("grupo") or (CATALOGO_DOCS_PNCF.get(t) or {}).get("grupo") or "BENEFICIARIO"
+        grp_rot = GRUPOS_DOCS_PNCF.get(grp_cod, grp_cod)
+        st_norm = _norm_txt(d.get("status_analise"))
+        obs_txt = str(d.get("observacao") or "").strip()
+        if not obs_txt:
+            ia_d = d.get("analise_ia") or {}
+            if isinstance(ia_d, dict):
+                obs_txt = str(ia_d.get("resumo_analise") or "").strip()
         tipos_an.setdefault(t, []).append(d)
-        if _norm_txt(d.get("status_analise")) == "REPROVADO":
-            docs_rep.append(f"{t} ({d.get('nome_arquivo', '')})")
+
         vi = verificar_validade_documento(d)
-        if vi["situacao"] == "VENCIDO":
-            docs_venc.append(f"{t}: {vi['rotulo']}")
+        eh_venc = (vi["situacao"] == "VENCIDO") or (st_norm == "VENCIDO")
+        if eh_venc:
+            rot_v = vi["rotulo"] if vi["situacao"] == "VENCIDO" else "🔴 Status marcado como VENCIDO"
+            desc_v = f"[{grp_rot.split('.')[0]}] {t} ({arq_n}) — {rot_v}"
+            docs_venc.append(desc_v)
+            docs_vencidos_detalhes.append({
+                "id": d.get("id"),
+                "grupo": grp_cod,
+                "grupo_rotulo": grp_rot,
+                "tipo_documento": t,
+                "nome_arquivo": arq_n,
+                "situacao": "VENCIDO",
+                "validade": rot_v,
+                "motivo": obs_txt or "Documento fora do prazo de validade — solicitar reemissão.",
+            })
+        elif vi["situacao"] == "ALERTA":
+            docs_a_vencer_detalhes.append({
+                "id": d.get("id"),
+                "grupo": grp_cod,
+                "grupo_rotulo": grp_rot,
+                "tipo_documento": t,
+                "nome_arquivo": arq_n,
+                "situacao": "A VENCER",
+                "validade": vi["rotulo"],
+                "motivo": obs_txt or "Atenção ao prazo de validade antes do protocolo.",
+            })
+
+        if st_norm == "REPROVADO":
+            mot_r = obs_txt or "Reprovado na conferência técnica"
+            desc_r = f"[{grp_rot.split('.')[0]}] {t} ({arq_n}) — {mot_r}"
+            docs_rep.append(desc_r)
+            docs_reprovados_detalhes.append({
+                "id": d.get("id"),
+                "grupo": grp_cod,
+                "grupo_rotulo": grp_rot,
+                "tipo_documento": t,
+                "nome_arquivo": arq_n,
+                "situacao": "REPROVADO",
+                "validade": vi["rotulo"] or "-",
+                "motivo": mot_r,
+            })
+        elif st_norm == "RESSALVA":
+            docs_ressalva_detalhes.append({
+                "id": d.get("id"),
+                "grupo": grp_cod,
+                "grupo_rotulo": grp_rot,
+                "tipo_documento": t,
+                "nome_arquivo": arq_n,
+                "situacao": "RESSALVA",
+                "validade": vi["rotulo"] or "-",
+                "motivo": obs_txt or "Requer revisão/complemento.",
+            })
 
     docs_falt = []
     tot_obrig = 0
@@ -518,9 +592,9 @@ def avaliar_enquadramento_pncf(dossie, docs_anexados=None, params_override=None)
                 docs_falt.append(f"[{GRUPOS_DOCS_PNCF[meta['grupo']].split('.')[0]}] {nd}")
 
     if docs_venc:
-        impedimentos.append(f"{len(docs_venc)} documento(s) vencido(s).")
+        impedimentos.append(f"Documento(s) VENCIDO(S) ({len(docs_venc)}): " + " | ".join(docs_venc))
     if docs_rep:
-        impedimentos.append(f"{len(docs_rep)} documento(s) reprovado(s).")
+        impedimentos.append(f"Documento(s) REPROVADO(S) ({len(docs_rep)}): " + " | ".join(docs_rep))
     if docs_falt:
         alertas.append(f"Checklist documental: {tot_pres}/{tot_obrig} obrigatórios anexados ({len(docs_falt)} pendente(s)).")
     elif tot_obrig > 0:
@@ -560,6 +634,10 @@ def avaliar_enquadramento_pncf(dossie, docs_anexados=None, params_override=None)
         "docs_faltantes_obrigatorios": docs_falt,
         "docs_vencidos": docs_venc,
         "docs_reprovados": docs_rep,
+        "docs_vencidos_detalhes": docs_vencidos_detalhes,
+        "docs_reprovados_detalhes": docs_reprovados_detalhes,
+        "docs_ressalva_detalhes": docs_ressalva_detalhes,
+        "docs_a_vencer_detalhes": docs_a_vencer_detalhes,
         "total_obrigatorios": tot_obrig,
         "total_obrigatorios_presentes": tot_pres,
     }
@@ -595,7 +673,19 @@ def _prioridade_modelo(nome):
     return (1, 0, 0, 0, nl)
 
 
+_CACHE_MODELOS_FLASH = {"ts": 0.0, "key_hash": "", "modelos": [], "ultimo_ok": ""}
+
+
 def _descobrir_modelos_flash_rest(api_key, timeout_seg=10):
+    import hashlib
+    kh = hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()[:12]
+    agora = time.time()
+    if (
+        _CACHE_MODELOS_FLASH["modelos"]
+        and _CACHE_MODELOS_FLASH["key_hash"] == kh
+        and (agora - _CACHE_MODELOS_FLASH["ts"]) < 1800
+    ):
+        return list(_CACHE_MODELOS_FLASH["modelos"])
     encontrados = []
     try:
         req = urllib.request.Request(
@@ -618,15 +708,22 @@ def _descobrir_modelos_flash_rest(api_key, timeout_seg=10):
     for n in ordenados + GEMINI_MODELOS_PADRAO:
         if n not in final:
             final.append(n)
-    return final[:6]
+    res_modelos = final[:6]
+    _CACHE_MODELOS_FLASH["ts"] = agora
+    _CACHE_MODELOS_FLASH["key_hash"] = kh
+    _CACHE_MODELOS_FLASH["modelos"] = list(res_modelos)
+    return res_modelos
 
 
-def _chamar_gemini_rest(parts, api_key, timeout_seg=70):
+def _chamar_gemini_rest(parts, api_key, timeout_seg=50):
     chave = str(api_key or "").strip()
     if not chave:
         return False, None, "Chave GEMINI_API_KEY não configurada nos Secrets do Streamlit.", ""
 
     modelos = _descobrir_modelos_flash_rest(chave)
+    ult_ok = _CACHE_MODELOS_FLASH.get("ultimo_ok") or ""
+    if ult_ok and ult_ok in modelos:
+        modelos = [ult_ok] + [m for m in modelos if m != ult_ok]
     body = json.dumps(
         {
             "contents": [{"role": "user", "parts": parts}],
@@ -648,6 +745,7 @@ def _chamar_gemini_rest(parts, api_key, timeout_seg=70):
                 continue
             partes_r = ((cands[0].get("content") or {}).get("parts")) or []
             texto = "\n".join(str(p.get("text") or "") for p in partes_r if p.get("text"))
+            _CACHE_MODELOS_FLASH["ultimo_ok"] = modelo
             parsed = _extrair_json_resposta_gemini(texto)
             return True, (parsed if isinstance(parsed, dict) else {"resumo_analise": texto}), "", modelo
         except urllib.error.HTTPError as e:
@@ -702,10 +800,10 @@ Analise o documento anexado (PDF/imagem) de forma objetiva e extraia os dados-ch
 
 DOSSIÊ:
 - Beneficiário: {dossie.get('beneficiario_nome') or 'A preencher'} | CPF: {dossie.get('beneficiario_cpf') or 'A preencher'}
-- Cônjuge: {dossie.get('conjuge_nome') or 'Não informado'}
+- Cônjuge: {dossie.get('conjuge_nome') or 'Não informado'} | CPF Cônjuge: {dossie.get('conjuge_cpf') or 'Não informado'}
 - Modalidade: {dossie.get('linha_pncf') or 'PNCF Mais'}
 - Imóvel: {dossie.get('imovel_nome') or 'A preencher'} | Município/UF: {dossie.get('imovel_municipio') or ''}/{dossie.get('imovel_uf') or 'MG'} | Matrícula: {dossie.get('imovel_matricula') or ''} | Área: {dossie.get('imovel_area_ha') or 0} ha
-- Vendedor: {dossie.get('vendedor_nome') or 'A preencher'} ({dossie.get('vendedor_cpf_cnpj') or ''})
+- Vendedor: {dossie.get('vendedor_nome') or 'A preencher'} ({dossie.get('vendedor_cpf_cnpj') or ''}) | Cônjuge Vendedor: {dossie.get('vendedor_conjuge') or 'Não informado'} (CPF: {dossie.get('vendedor_conjuge_cpf') or ''})
 - Tipo esperado: {tipo_doc}
 - Regra MDA/UTE: {dica_doc}
 - Data atual: {hoje}
@@ -721,6 +819,12 @@ Responda EXCLUSIVAMENTE em JSON válido:
     "beneficiario_nome": null,
     "beneficiario_cpf": null,
     "beneficiario_data_nasc": null,
+    "conjuge_nome": null,
+    "conjuge_cpf": null,
+    "vendedor_nome": null,
+    "vendedor_cpf_cnpj": null,
+    "vendedor_conjuge": null,
+    "vendedor_conjuge_cpf": null,
     "imovel_nome": null,
     "imovel_matricula": null,
     "imovel_area_ha": null,
@@ -840,27 +944,470 @@ def gerar_mensagem_whatsapp_representante_abs(dossie, cpf_rep="", nome_rep=""):
     )
 
 
-def gerar_mensagem_whatsapp_pendencias_pncf(dossie, resultado_regras):
+
+
+# ============================================================================
+# OTIMIZAÇÃO DE VELOCIDADE: COMPRESSÃO DE IMAGEM + TEXTO PDF + ANÁLISE EM LOTE
+# ============================================================================
+def _otimizar_conteudo_para_ia(raw_bytes, mime_type, nome_arquivo=""):
+    """
+    Acelera drasticamente a análise IA:
+    - Imagens grandes (fotos de celular 3-10 MB) são redimensionadas para max 1400px JPEG q=80 (~200 KB).
+    - PDFs digitais com texto legível (>= 250 caracteres) enviam texto limpo em vez de PDF base64 pesado.
+    - PDFs digitalizados/escaneados enviam os bytes do PDF diretamente.
+    Retorna (modo, dados, mime_final) onde modo é 'text' ou 'inline'.
+    """
+    if isinstance(raw_bytes, memoryview):
+        raw_bytes = raw_bytes.tobytes()
+    mt = str(mime_type or "application/pdf").lower().strip()
+
+    # 1. PDF digital -> tenta extração rápida de texto
+    if "pdf" in mt or str(nome_arquivo).lower().endswith(".pdf"):
+        txt_pdf = _extrair_texto_rapido_pdf(raw_bytes, max_chars=7500).strip()
+        # Verifica se há texto alfanumérico real suficiente (evita PDFs escaneados com só lixo)
+        palavras_validas = re.findall(r"[A-Za-zÀ-ÿ0-9]{3,}", txt_pdf)
+        if len(txt_pdf) >= 250 and len(palavras_validas) >= 35:
+            return "text", txt_pdf, "text/plain"
+        return "inline", raw_bytes, "application/pdf"
+
+    # 2. Imagens -> redimensiona com Pillow para envio super rápido
+    if mt.startswith("image/"):
+        try:
+            from PIL import Image
+            img = Image.open(io.BytesIO(raw_bytes))
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            max_side = 1400
+            if max(img.size) > max_side:
+                img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            img.save(out, format="JPEG", quality=80, optimize=True)
+            comp = out.getvalue()
+            if len(comp) < len(raw_bytes):
+                return "inline", comp, "image/jpeg"
+        except Exception:
+            pass
+        return "inline", raw_bytes, ("image/jpeg" if mt == "image/jpg" else mt)
+
+    return "inline", raw_bytes, mt
+
+
+def analisar_documento_pncf_gemini_rapido(doc_registro, dossie, api_key):
+    """Versão otimizada da análise individual (comprime imagem / usa texto PDF quando disponível)."""
+    raw_bytes = doc_registro.get("conteudo_bytes")
+    if isinstance(raw_bytes, memoryview):
+        raw_bytes = raw_bytes.tobytes()
+    if not raw_bytes:
+        return False, None, "Conteúdo do arquivo não encontrado.", ""
+
+    tipo_doc = doc_registro.get("tipo_documento") or "Documento PNCF"
+    nome_arq = doc_registro.get("nome_arquivo") or ""
+    dica_doc = (CATALOGO_DOCS_PNCF.get(tipo_doc) or {}).get("dica", "")
+    hoje = date.today().isoformat()
+
+    modo, dado_opt, mime_opt = _otimizar_conteudo_para_ia(raw_bytes, doc_registro.get("mime_type"), nome_arq)
+
+    prompt = f"""Analista técnico PNCF (MDA 2026). Data hoje: {hoje}.
+Dossiê: Beneficiário={dossie.get('beneficiario_nome') or 'A preencher'} | CPF={dossie.get('beneficiario_cpf') or ''} | Cônjuge={dossie.get('conjuge_nome') or ''} ({dossie.get('conjuge_cpf') or ''}) | Modalidade={dossie.get('linha_pncf') or 'PNCF Mais'} | Imóvel={dossie.get('imovel_nome') or ''} ({dossie.get('imovel_municipio') or ''}/{dossie.get('imovel_uf') or 'MG'}, {dossie.get('imovel_area_ha') or 0} ha, Matr.={dossie.get('imovel_matricula') or ''}) | Vendedor={dossie.get('vendedor_nome') or ''} ({dossie.get('vendedor_cpf_cnpj') or ''}).
+Documento esperado: {tipo_doc} ({nome_arq}). Regra: {dica_doc}.
+Se houver qualquer pendência, vencimento ou reprovação, descreva EXATAMENTE o motivo objetivo em "motivo_pendencia" e "pendencias".
+Responda APENAS JSON válido:
+{{
+  "status_sugerido": "APROVADO"|"RESSALVA"|"REPROVADO"|"VENCIDO",
+  "compativel_pncf": true|false,
+  "data_emissao": "YYYY-MM-DD"|null,
+  "data_validade": "YYYY-MM-DD"|null,
+  "resumo_analise": "Parecer objetivo em até 2 frases.",
+  "motivo_pendencia": "Motivo claro da pendência/reprovação/vencimento ou string vazia se APROVADO.",
+  "dados_extraidos": {{"beneficiario_nome":null,"beneficiario_cpf":null,"beneficiario_data_nasc":null,"conjuge_nome":null,"conjuge_cpf":null,"vendedor_nome":null,"vendedor_cpf_cnpj":null,"vendedor_conjuge":null,"vendedor_conjuge_cpf":null,"imovel_nome":null,"imovel_matricula":null,"imovel_area_ha":null,"imovel_car":null,"imovel_ccir":null,"imovel_cib_itr":null}},
+  "pontos_ok": ["..."],
+  "pendencias": ["..."]
+}}"""
+
+    if modo == "text":
+        parts = [{"text": f"{prompt}\n\n--- CONTEÚDO EXTRAÍDO DO PDF ({nome_arq}) ---\n{dado_opt}"}]
+    else:
+        parts = [
+            {"inline_data": {"mime_type": mime_opt, "data": base64.b64encode(dado_opt).decode("ascii")}},
+            {"text": prompt},
+        ]
+    return _chamar_gemini_rest(parts, api_key, timeout_seg=45)
+
+
+def analisar_lote_documentos_pncf_gemini(lista_docs_com_bytes, dossie, api_key, progress_cb=None):
+    """
+    Analisa TODOS os documentos anexados em LOTE ACELERADO (até 4 docs por chamada à IA,
+    com compressão de imagem e texto de PDF digital).
+    Retorna dict {doc_id: {"ok": bool, "resultado": dict|None, "erro": str, "modelo": str}}.
+    """
+    resultados = {}
+    if not lista_docs_com_bytes:
+        return resultados
+
+    chave = str(api_key or "").strip()
+    if not chave:
+        for doc in lista_docs_com_bytes:
+            resultados[doc["id"]] = {"ok": False, "resultado": None, "erro": "GEMINI_API_KEY não configurada.", "modelo": ""}
+        return resultados
+
+    # Prepara e agrupa em sub-lotes de até 4 docs e no máximo 4.5 MB de bytes inline
+    sublotes = []
+    lote_atual = []
+    bytes_atual = 0
+
+    for doc in lista_docs_com_bytes:
+        raw_b = doc.get("conteudo_bytes")
+        if isinstance(raw_b, memoryview):
+            raw_b = raw_b.tobytes()
+        if not raw_b:
+            resultados[doc["id"]] = {"ok": False, "resultado": None, "erro": "Arquivo vazio.", "modelo": ""}
+            continue
+        modo, dado_opt, mime_opt = _otimizar_conteudo_para_ia(raw_b, doc.get("mime_type"), doc.get("nome_arquivo", ""))
+        tam_est = len(dado_opt) if modo == "inline" else len(dado_opt.encode("utf-8"))
+        item_prep = {
+            "doc": doc, "id": doc["id"], "modo": modo, "dado": dado_opt, "mime": mime_opt, "tam": tam_est,
+        }
+        if lote_atual and (len(lote_atual) >= 4 or (bytes_atual + tam_est) > 4_500_000):
+            sublotes.append(lote_atual)
+            lote_atual = []
+            bytes_atual = 0
+        lote_atual.append(item_prep)
+        bytes_atual += tam_est
+
+    if lote_atual:
+        sublotes.append(lote_atual)
+
+    hoje = date.today().isoformat()
+    total_lotes = max(1, len(sublotes))
+
+    for idx_lote, sublote in enumerate(sublotes, 1):
+        if progress_cb:
+            nomes_l = ", ".join(x["doc"].get("nome_arquivo", "")[:22] for x in sublote)
+            progress_cb((idx_lote - 1) / total_lotes, f"Analisando lote {idx_lote}/{total_lotes} ({len(sublote)} doc(s): {nomes_l})...")
+
+        # Se o sublote tiver apenas 1 documento, chama diretamente a função rápida
+        if len(sublote) == 1:
+            it = sublote[0]
+            ok_1, r_1, e_1, m_1 = analisar_documento_pncf_gemini_rapido(it["doc"], dossie, chave)
+            resultados[it["id"]] = {"ok": ok_1, "resultado": r_1, "erro": e_1, "modelo": m_1}
+            continue
+
+        # Monta prompt multi-documento (1 única chamada analisa até 4 docs de uma vez!)
+        lista_meta = []
+        parts = []
+        for pos, it in enumerate(sublote, 1):
+            doc = it["doc"]
+            tdoc = doc.get("tipo_documento") or "Documento PNCF"
+            dica = (CATALOGO_DOCS_PNCF.get(tdoc) or {}).get("dica", "")
+            lista_meta.append(f"- DOC_ID={it['id']} | Arquivo={doc.get('nome_arquivo','')} | Tipo esperado={tdoc} | Regra={dica}")
+            if it["modo"] == "text":
+                parts.append({"text": f"=== INÍCIO DOC_ID={it['id']} ({tdoc} / {doc.get('nome_arquivo','')}) ===\n{it['dado']}\n=== FIM DOC_ID={it['id']} ==="})
+            else:
+                parts.append({"text": f"=== ANEXO BINÁRIO DOC_ID={it['id']} ({tdoc} / {doc.get('nome_arquivo','')}) ==="})
+                parts.append({"inline_data": {"mime_type": it["mime"], "data": base64.b64encode(it["dado"]).decode("ascii")}})
+
+        cab_prompt = f"""Você é analista técnico sênior do PNCF (Terra Brasil — MDA 2026). Data atual: {hoje}.
+Analise TODOS os {len(sublote)} documentos abaixo pertencentes ao mesmo dossiê PNCF e devolva o parecer individual de cada DOC_ID.
+
+DADOS DO DOSSIÊ:
+- Beneficiário: {dossie.get('beneficiario_nome') or 'A preencher'} | CPF: {dossie.get('beneficiario_cpf') or ''}
+- Cônjuge: {dossie.get('conjuge_nome') or 'Não informado'} | CPF Cônjuge: {dossie.get('conjuge_cpf') or ''}
+- Modalidade: {dossie.get('linha_pncf') or 'PNCF Mais'}
+- Imóvel: {dossie.get('imovel_nome') or 'A preencher'} ({dossie.get('imovel_municipio') or ''}/{dossie.get('imovel_uf') or 'MG'}, {dossie.get('imovel_area_ha') or 0} ha, Matr.: {dossie.get('imovel_matricula') or ''})
+- Vendedor: {dossie.get('vendedor_nome') or 'A preencher'} ({dossie.get('vendedor_cpf_cnpj') or ''}) | Cônjuge Vendedor: {dossie.get('vendedor_conjuge') or ''} ({dossie.get('vendedor_conjuge_cpf') or ''})
+
+LISTA DE DOCUMENTOS DESTE LOTE:
+{chr(10).join(lista_meta)}
+
+REGRAS:
+1. Para cada DOC_ID, verifique legibilidade, correspondência cadastral, validade em {hoje} e requisitos PNCF 2026.
+2. Se status for RESSALVA, REPROVADO ou VENCIDO, preencha obrigatoriamente "motivo_pendencia" com explicação objetiva e específica.
+3. Responda EXCLUSIVAMENTE em JSON válido no formato:
+{{
+  "analises": [
+    {{
+      "doc_id": 123,
+      "status_sugerido": "APROVADO"|"RESSALVA"|"REPROVADO"|"VENCIDO",
+      "compativel_pncf": true|false,
+      "data_emissao": "YYYY-MM-DD"|null,
+      "data_validade": "YYYY-MM-DD"|null,
+      "resumo_analise": "Parecer objetivo em até 2 frases.",
+      "motivo_pendencia": "Motivo objetivo da pendência/reprovação/vencimento ou vazio se aprovado.",
+      "dados_extraidos": {{"beneficiario_nome":null,"beneficiario_cpf":null,"beneficiario_data_nasc":null,"conjuge_nome":null,"conjuge_cpf":null,"vendedor_nome":null,"vendedor_cpf_cnpj":null,"vendedor_conjuge":null,"vendedor_conjuge_cpf":null,"imovel_nome":null,"imovel_matricula":null,"imovel_area_ha":null,"imovel_car":null,"imovel_ccir":null,"imovel_cib_itr":null}},
+      "pontos_ok": ["..."],
+      "pendencias": ["..."]
+    }}
+  ]
+}}"""
+        parts.insert(0, {"text": cab_prompt})
+
+        ok_b, res_b, err_b, mod_b = _chamar_gemini_rest(parts, chave, timeout_seg=55)
+        mapeados = {}
+        if ok_b and isinstance(res_b, dict):
+            lista_resp = res_b.get("analises") if isinstance(res_b.get("analises"), list) else []
+            for item_r in lista_resp:
+                if isinstance(item_r, dict) and item_r.get("doc_id") is not None:
+                    try:
+                        mapeados[int(item_r["doc_id"])] = item_r
+                    except Exception:
+                        pass
+
+        # Preenche os que retornaram no lote e faz fallback individual só se algum faltou
+        for it in sublote:
+            did_i = it["id"]
+            if did_i in mapeados:
+                resultados[did_i] = {"ok": True, "resultado": mapeados[did_i], "erro": "", "modelo": mod_b}
+            else:
+                ok_fb, r_fb, e_fb, m_fb = analisar_documento_pncf_gemini_rapido(it["doc"], dossie, chave)
+                resultados[did_i] = {"ok": ok_fb, "resultado": r_fb, "erro": e_fb or err_b, "modelo": m_fb}
+
+        if idx_lote < total_lotes:
+            time.sleep(0.5)
+
+    if progress_cb:
+        progress_cb(1.0, "Análise concluída!")
+    return resultados
+
+
+# ============================================================================
+# RELATÓRIO COMPLETO DE PENDÊNCIAS PNCF (COM MOTIVO EXPLÍCITO DE CADA ITEM)
+# ============================================================================
+def _extrair_motivo_doc(doc_dict, fallback_padrao=""):
+    partes = []
+    obs = str(doc_dict.get("observacao") or "").strip()
+    ia = doc_dict.get("analise_ia") or {}
+    if isinstance(ia, dict):
+        mot_ia = str(ia.get("motivo_pendencia") or "").strip()
+        pends_ia = [str(p).strip() for p in (ia.get("pendencias") or []) if str(p).strip()]
+        res_ia = str(ia.get("resumo_analise") or "").strip()
+        if mot_ia:
+            partes.append(mot_ia)
+        if pends_ia:
+            txt_p = "; ".join(pends_ia)
+            if txt_p not in " ".join(partes):
+                partes.append(txt_p)
+        if not partes and res_ia:
+            partes.append(res_ia)
+    if obs and obs not in " ".join(partes):
+        partes.insert(0, obs)
+    return " | ".join(partes) if partes else fallback_padrao
+
+
+def montar_relatorio_pendencias(dossie, eval_res, docs_anexados=None):
+    """
+    Consolida TODAS as pendências do dossiê PNCF com o MOTIVO explícito e AÇÃO recomendada:
+      1. Impedimentos críticos de enquadramento / cadastro
+      2. Documentos VENCIDOS
+      3. Documentos REPROVADOS
+      4. Documentos com RESSALVA
+      5. Documentos obrigatórios FALTANTES (com regra MDA/UTE exigida)
+      6. Alertas de cadastro / documentos a vencer (15 dias)
+    """
+    docs_anexados = docs_anexados or []
+    itens = []
+
+    # 1. Impedimentos de enquadramento (excluindo os resumos genéricos de docs vencidos/reprovados pois já serão listados individualmente)
+    for imp in (eval_res.get("impedimentos_criticos") or []):
+        if imp.startswith("Documento(s) VENCIDO(S)") or imp.startswith("Documento(s) REPROVADO(S)"):
+            continue
+        itens.append({
+            "prioridade": "ALTA",
+            "categoria": "IMPEDIMENTO PNCF",
+            "grupo": "Enquadramento",
+            "item": "Requisito Obrigatório de Elegibilidade / Operação",
+            "arquivo": "-",
+            "motivo_pendencia": imp,
+            "acao_recomendada": "Regularizar requisito cadastral/financeiro antes do protocolo no Gov.br.",
+        })
+
+    # Mapa auxiliar de docs por ID
+    docs_por_id = {d.get("id"): d for d in docs_anexados if d.get("id") is not None}
+
+    # 2. Documentos VENCIDOS
+    for dv in (eval_res.get("docs_vencidos_detalhes") or []):
+        doc_orig = docs_por_id.get(dv.get("id"), {})
+        motivo_det = _extrair_motivo_doc(doc_orig, "Prazo de validade expirado conforme normas UTE/MDA.")
+        itens.append({
+            "prioridade": "ALTA",
+            "categoria": "DOC. VENCIDO",
+            "grupo": dv["grupo_rotulo"].split("(")[0].strip(),
+            "item": dv["tipo_documento"],
+            "arquivo": dv["nome_arquivo"],
+            "motivo_pendencia": f"{dv['validade']} — {motivo_det}",
+            "acao_recomendada": "Solicitar reemissão atualizada do documento e substituir no dossiê.",
+        })
+
+    # 3. Documentos REPROVADOS
+    for dr in (eval_res.get("docs_reprovados_detalhes") or []):
+        doc_orig = docs_por_id.get(dr.get("id"), {})
+        motivo_det = _extrair_motivo_doc(doc_orig, dr.get("motivo") or "Documento reprovado na conferência técnica.")
+        itens.append({
+            "prioridade": "ALTA",
+            "categoria": "DOC. REPROVADO",
+            "grupo": dr["grupo_rotulo"].split("(")[0].strip(),
+            "item": dr["tipo_documento"],
+            "arquivo": dr["nome_arquivo"],
+            "motivo_pendencia": motivo_det,
+            "acao_recomendada": "Corrigir a divergência apontada ou enviar nova via legível/completa.",
+        })
+
+    # 4. Documentos com RESSALVA
+    for rs in (eval_res.get("docs_ressalva_detalhes") or []):
+        doc_orig = docs_por_id.get(rs.get("id"), {})
+        motivo_det = _extrair_motivo_doc(doc_orig, rs.get("motivo") or "Requer conferência ou complemento.")
+        itens.append({
+            "prioridade": "MÉDIA",
+            "categoria": "DOC. COM RESSALVA",
+            "grupo": rs["grupo_rotulo"].split("(")[0].strip(),
+            "item": rs["tipo_documento"],
+            "arquivo": rs["nome_arquivo"],
+            "motivo_pendencia": motivo_det,
+            "acao_recomendada": "Conferir ressalva com o analista/produtor e complementar se necessário.",
+        })
+
+    # 5. Documentos obrigatórios FALTANTES (com motivo baseado na regra oficial do catálogo)
+    linha_nome = dossie.get("linha_pncf") or "PNCF Mais"
+    eh_pj = "PJ" in _norm_txt(dossie.get("vendedor_tipo")) or "JUR" in _norm_txt(dossie.get("vendedor_tipo"))
+    tipos_an = {d.get("tipo_documento") for d in docs_anexados}
+    for nome_doc, meta in CATALOGO_DOCS_PNCF.items():
+        cond = meta.get("condicao", "sempre")
+        ob = bool(meta.get("obrigatorio"))
+        if cond == "social_only":
+            ob = (linha_nome == "PNCF Social")
+        elif cond in ("pj_obrigatorio", "pj_ou_empregador"):
+            ob = eh_pj
+        if ob and nome_doc not in tipos_an:
+            grp_curto = GRUPOS_DOCS_PNCF[meta["grupo"]].split("(")[0].strip()
+            itens.append({
+                "prioridade": "ALTA",
+                "categoria": "DOC. FALTANTE",
+                "grupo": grp_curto,
+                "item": nome_doc,
+                "arquivo": "Não anexado",
+                "motivo_pendencia": f"Documento obrigatório não anexado ao dossiê ({linha_nome}). Exigência: {meta['dica']}",
+                "acao_recomendada": "Solicitar ao produtor/vendedor/cartório e anexar em PDF ou foto legível.",
+            })
+
+    # 6. Documentos a vencer nos próximos 15 dias + alertas cadastrais
+    for av in (eval_res.get("docs_a_vencer_detalhes") or []):
+        itens.append({
+            "prioridade": "MÉDIA",
+            "categoria": "VENCE EM BREVE",
+            "grupo": av["grupo_rotulo"].split("(")[0].strip(),
+            "item": av["tipo_documento"],
+            "arquivo": av["nome_arquivo"],
+            "motivo_pendencia": f"Documento próximo do vencimento ({av['validade']}).",
+            "acao_recomendada": "Priorizar protocolo no Gov.br antes do vencimento ou providenciar nova via.",
+        })
+
+    for al in (eval_res.get("alertas") or []):
+        if al.startswith("Checklist documental:"):
+            continue
+        itens.append({
+            "prioridade": "MÉDIA",
+            "categoria": "ALERTA CADASTRAL",
+            "grupo": "Cadastro / Projeto",
+            "item": "Informação Pendente / Atenção",
+            "arquivo": "-",
+            "motivo_pendencia": al,
+            "acao_recomendada": "Completar ou conferir a informação na Aba 1 (Cadastro) ou Aba 3 (Projeto).",
+        })
+
+    contagem = {
+        "total": len(itens),
+        "impedimentos": sum(1 for x in itens if x["categoria"] == "IMPEDIMENTO PNCF"),
+        "vencidos": sum(1 for x in itens if x["categoria"] == "DOC. VENCIDO"),
+        "reprovados": sum(1 for x in itens if x["categoria"] == "DOC. REPROVADO"),
+        "ressalvas": sum(1 for x in itens if x["categoria"] == "DOC. COM RESSALVA"),
+        "faltantes": sum(1 for x in itens if x["categoria"] == "DOC. FALTANTE"),
+        "alertas": sum(1 for x in itens if x["categoria"] in ("VENCE EM BREVE", "ALERTA CADASTRAL")),
+    }
+    return {"itens": itens, "contagem": contagem}
+
+
+def gerar_excel_relatorio_pendencias(dossie, relatorio_pend):
+    """Exporta Relatório de Pendências PNCF com Motivo da Pendência para Excel (.xlsx)."""
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Relatorio_Pendencias_PNCF"
+
+    fill_hdr = PatternFill(start_color="991B1B", end_color="991B1B", fill_type="solid")
+    font_hdr = Font(bold=True, color="FFFFFF", size=10)
+    font_tit = Font(bold=True, color="991B1B", size=12)
+
+    ws.append(["REGULARIZE ASSESSORIA RURAL — RELATÓRIO DE PENDÊNCIAS PNCF"])
+    ws["A1"].font = font_tit
+    ws.append([
+        f"Beneficiário: {dossie.get('beneficiario_nome', '')}",
+        f"CPF: {dossie.get('beneficiario_cpf', '')}",
+        f"Modalidade: {dossie.get('linha_pncf', '')}",
+        f"Emitido em: {date.today().strftime('%d/%m/%Y')}",
+    ])
+    c = relatorio_pend["contagem"]
+    ws.append([
+        f"Total Pendências: {c['total']} | Impedimentos: {c['impedimentos']} | Vencidos: {c['vencidos']} | Reprovados: {c['reprovados']} | Ressalvas: {c['ressalvas']} | Faltantes: {c['faltantes']}"
+    ])
+    ws.append([])
+
+    cab = ["Prioridade", "Categoria", "Grupo", "Documento / Item", "Arquivo", "Motivo da Pendência", "Ação Recomendada"]
+    ws.append(cab)
+    for col_i in range(1, len(cab) + 1):
+        cell = ws.cell(row=5, column=col_i)
+        cell.fill = fill_hdr
+        cell.font = font_hdr
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for item in relatorio_pend["itens"]:
+        ws.append([
+            item["prioridade"], item["categoria"], item["grupo"], item["item"],
+            item["arquivo"], item["motivo_pendencia"], item["acao_recomendada"],
+        ])
+
+    for col_cells in ws.columns:
+        max_len = max((len(str(cell.value or "")) for cell in col_cells), default=10)
+        ws.column_dimensions[col_cells[0].column_letter].width = min(max(max_len + 3, 14), 58)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def gerar_mensagem_whatsapp_pendencias_pncf(dossie, resultado_regras, docs_anexados=None):
     nome = dossie.get("beneficiario_nome") or "Produtor(a)"
     linha = dossie.get("linha_pncf") or "PNCF"
+    rel = montar_relatorio_pendencias(dossie, resultado_regras, docs_anexados or [])
+    itens = rel["itens"]
+
     linhas = [
         f"Olá, {nome}! Tudo bem?",
-        f"Segue a atualização rápida do checklist do seu processo de Crédito Fundiário (*{linha}* — Regularize Assessoria Rural):\n",
+        f"Segue o *Relatório de Pendências* do seu processo de Crédito Fundiário (*{linha}* — Regularize Assessoria Rural):\n",
     ]
-    if resultado_regras.get("docs_vencidos"):
-        linhas.append("⚠️ *Documentos vencidos (precisam ser reemitidos):*")
-        linhas.extend(f"- {dv}" for dv in resultado_regras["docs_vencidos"])
-        linhas.append("")
-    if resultado_regras.get("docs_reprovados"):
-        linhas.append("❌ *Documentos com pendência na conferência:*")
-        linhas.extend(f"- {dr}" for dr in resultado_regras["docs_reprovados"])
-        linhas.append("")
-    if resultado_regras.get("docs_faltantes_obrigatorios"):
-        linhas.append("📄 *Documentos obrigatórios ainda pendentes:*")
-        linhas.extend(f"- {df}" for df in resultado_regras["docs_faltantes_obrigatorios"])
-        linhas.append("")
-    if not (resultado_regras.get("docs_vencidos") or resultado_regras.get("docs_reprovados") or resultado_regras.get("docs_faltantes_obrigatorios")):
-        linhas.append("✅ Todos os documentos obrigatórios do checklist PNCF já estão anexados e em dia!")
-    else:
-        linhas.append("Pode enviar por aqui mesmo em PDF ou foto bem legível (sem cortar as bordas). Qualquer dúvida estou à disposição!")
+    if not itens:
+        linhas.append("✅ Nenhuma pendência encontrada! Dossiê completo e pronto para protocolo.")
+        return "\n".join(linhas)
+
+    secoes = [
+        ("DOC. VENCIDO", "🔴 *Documentos Vencidos (precisam ser reemitidos):*"),
+        ("DOC. REPROVADO", "❌ *Documentos Reprovados (precisam ser corrigidos/reenviados):*"),
+        ("DOC. COM RESSALVA", "⚠️ *Documentos com Ressalva:*"),
+        ("DOC. FALTANTE", "📄 *Documentos Obrigatórios Faltantes:*"),
+        ("IMPEDIMENTO PNCF", "⛔ *Pendências de Enquadramento / Cadastro:*"),
+    ]
+    for cod_cat, titulo in secoes:
+        grupo_it = [x for x in itens if x["categoria"] == cod_cat]
+        if grupo_it:
+            linhas.append(titulo)
+            for g in grupo_it:
+                motivo = g.get("motivo_pendencia") or ""
+                if cod_cat == "DOC. FALTANTE":
+                    linhas.append(f"- {g['item']}")
+                else:
+                    linhas.append(f"- *{g['item']}* — _Motivo:_ {motivo}")
+            linhas.append("")
+
+    linhas.append("Pode enviar os documentos corrigidos/faltantes por aqui mesmo em PDF ou foto bem legível (sem cortar as bordas). Qualquer dúvida estou à disposição!")
     return "\n".join(linhas)

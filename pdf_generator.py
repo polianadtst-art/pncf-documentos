@@ -1,5 +1,5 @@
 # ============================================================================
-# ARQUIVO: pdf_generator.py (Versão 2.0 PNCF — Regularize Assessoria Rural)
+# ARQUIVO: pdf_generator.py (Versão 5.0 PNCF — Regularize Assessoria Rural)
 # O QUE ESTE ARQUIVO FAZ:
 #   Gera TODOS os 8 documentos oficiais do PNCF em PDF (100% Preto e Branco,
 #   A4, letras legíveis e marca d'água oficial da Regularize em todas as folhas):
@@ -39,7 +39,7 @@ from reportlab.platypus import (
 )
 
 from config import CATALOGO_DOCS_PNCF, EMPRESA, GRUPOS_DOCS_PNCF
-from doc_analyzer import avaliar_enquadramento_pncf, verificar_validade_documento
+from doc_analyzer import avaliar_enquadramento_pncf, montar_relatorio_pendencias, verificar_validade_documento
 from projeto_tecnico import calcular_projeto_tecnico
 
 # Imagens oficiais embutidas da Regularize Assessoria Rural
@@ -61,6 +61,7 @@ DOCS_PDF_DISPONIVEIS = [
     "6. Declaração de Intenção de Venda de Imóvel Rural (Minuta)",
     "7. Croqui Georreferenciado SIRGAS 2000 (UTM)",
     "8. Ordem de Serviço de Assessoria / ATER & Recibo",
+    "9. Relatório de Pendências PNCF (com Motivos e Ações)",
 ]
 
 
@@ -288,7 +289,7 @@ def doc_ficha_pncf(d, docs_anexados, est, emp_cfg):
     elems.append(faixa_secao("2. VENDEDOR E IMÓVEL RURAL OBJETO DA AQUISIÇÃO", est))
     elems.append(tabela_pb([
         [cel("Vendedor", d.get("vendedor_nome", ""), est), cel("Tipo / CPF-CNPJ", f"{d.get('vendedor_tipo', '')} — {fmt_doc(d.get('vendedor_cpf_cnpj'))}", est)],
-        [cel("Cônjuge / Representante", d.get("vendedor_conjuge", ""), est), cel("Domicílio / Telefone", f"{d.get('vendedor_municipio', '')} | {fmt_telefone(d.get('vendedor_telefone'))}", est)],
+        [cel("Cônjuge / Rep. Vendedor", f"{d.get('vendedor_conjuge', '')}" + (f" (CPF: {fmt_doc(d.get('vendedor_conjuge_cpf'))})" if d.get("vendedor_conjuge_cpf") else ""), est), cel("Domicílio / Telefone", f"{d.get('vendedor_municipio', '')} | {fmt_telefone(d.get('vendedor_telefone'))}", est)],
         [cel("Nome do Imóvel", d.get("imovel_nome", ""), est), cel("Município / UF", f"{d.get('imovel_municipio', '')}/{d.get('imovel_uf', 'MG')}", est)],
         [cel("Matrícula / Cartório", f"{d.get('imovel_matricula', '')} ({d.get('imovel_cartorio', '')})", est), cel("Área Total / FMP", f"{d.get('imovel_area_ha', 0)} ha (FMP: {d.get('imovel_fmp_ha', 2.0)} ha)", est)],
         [cel("CCIR / CIB-NIRF", f"CCIR: {d.get('imovel_ccir', '')} | CIB/ITR: {d.get('imovel_cib_itr', '')}", est), cel("Recibo CAR", d.get("imovel_car", ""), est)],
@@ -460,6 +461,15 @@ def doc_parecer_pncf(d, docs_anexados, est, emp_cfg):
             elems.append(Paragraph(f"• {safe(imp)}", est["valor"]))
         elems.append(Spacer(1, 5))
 
+    docs_crit = (res.get("docs_vencidos_detalhes") or []) + (res.get("docs_reprovados_detalhes") or [])
+    if docs_crit:
+        elems.append(faixa_secao("DOCUMENTOS VENCIDOS E/OU REPROVADOS (AÇÃO IMEDIATA)", est))
+        rows_dc = [["Situação", "Grupo", "Documento / Arquivo", "Validade / Motivo"]]
+        for dc in docs_crit:
+            rows_dc.append([dc["situacao"], dc["grupo_rotulo"].split("(")[0].strip(), f"{dc['tipo_documento']} ({dc['nome_arquivo']})", f"{dc['validade']} — {dc['motivo']}"])
+        elems.append(tabela_pb(rows_dc, [2.1 * cm, 3.0 * cm, 6.6 * cm, LARGURA_UTIL - 11.7 * cm], est, cabecalho_cinza=True, pad_v=2.2))
+        elems.append(Spacer(1, 5))
+
     if res["alertas"]:
         elems.append(Paragraph("<b>ALERTAS E PONTOS DE ATENÇÃO:</b>", est["rotulo"]))
         for al in res["alertas"]:
@@ -580,7 +590,7 @@ def doc_intencao_venda_pncf(d, docs_anexados, est, emp_cfg):
     txt = (
         f"Eu, <b>{safe(d.get('vendedor_nome', '________________________________'))}</b>, CPF/CNPJ nº <b>{safe(fmt_doc(d.get('vendedor_cpf_cnpj')))}</b>, "
         f"domiciliado(a) em <b>{safe(d.get('vendedor_municipio', ''))}</b>"
-        + (f", com cônjuge <b>{safe(d.get('vendedor_conjuge'))}</b>" if d.get("vendedor_conjuge") else "")
+        + (f", com cônjuge <b>{safe(d.get('vendedor_conjuge'))}</b>" + (f" (CPF nº <b>{safe(fmt_doc(d.get('vendedor_conjuge_cpf')))}</b>)" if d.get("vendedor_conjuge_cpf") else "") if d.get("vendedor_conjuge") else "")
         + f", legítimo(a) proprietário(a) do imóvel abaixo descrito, DECLARO intenção firme de vendê-lo a <b>{safe(d.get('beneficiario_nome', '________________________________'))}</b> "
         f"(CPF {safe(fmt_doc(d.get('beneficiario_cpf')))}) por meio do PNCF:"
     )
@@ -604,7 +614,7 @@ def doc_intencao_venda_pncf(d, docs_anexados, est, emp_cfg):
     local = f"{d.get('imovel_municipio') or emp_cfg.get('cidade_padrao', 'Poços de Caldas')}/{d.get('imovel_uf') or 'MG'}"
     assin = [(d.get("vendedor_nome", ""), fmt_doc(d.get("vendedor_cpf_cnpj", "")), "Vendedor(a) / Proprietário(a)")]
     if d.get("vendedor_conjuge"):
-        assin.append((d.get("vendedor_conjuge", ""), "", "Cônjuge do(a) Vendedor(a)"))
+        assin.append((d.get("vendedor_conjuge", ""), fmt_doc(d.get("vendedor_conjuge_cpf", "")), "Cônjuge do(a) Vendedor(a)"))
     elems.extend(bloco_assinaturas(est, local, assin))
     return [KeepInFrame(LARGURA_UTIL, ALTURA_UTIL, elems, mode="shrink")]
 
@@ -691,6 +701,61 @@ def doc_os_recibo_pncf(d, docs_anexados, est, emp_cfg):
     return [KeepInFrame(LARGURA_UTIL, ALTURA_UTIL, elems, mode="shrink")]
 
 
+
+
+# ============================================================================
+# 9. RELATÓRIO COMPLETO DE PENDÊNCIAS PNCF (COM MOTIVO DA PENDÊNCIA E AÇÃO)
+# ============================================================================
+def doc_relatorio_pendencias_pncf(d, docs_anexados, est, emp_cfg):
+    res = avaliar_enquadramento_pncf(d, docs_anexados)
+    rel = montar_relatorio_pendencias(d, res, docs_anexados)
+    cnt = rel["contagem"]
+    elems = cabecalho_regularize(
+        "RELATÓRIO DE PENDÊNCIAS & CONFERÊNCIA DOCUMENTAL — PNCF",
+        est, emp_cfg,
+        subtitulo=f"Beneficiário: {d.get('beneficiario_nome', '')} ({fmt_doc(d.get('beneficiario_cpf'))}) | Modalidade: {d.get('linha_pncf', '')}",
+    )
+
+    elems.append(faixa_secao("1. IDENTIFICAÇÃO DO DOSSIÊ E RESUMO DAS PENDÊNCIAS", est))
+    elems.append(tabela_pb([
+        [cel("Proponente", d.get("beneficiario_nome", ""), est), cel("CPF", fmt_doc(d.get("beneficiario_cpf")), est), cel("Cônjuge / CPF", f"{d.get('conjuge_nome', '')} ({fmt_doc(d.get('conjuge_cpf'))})" if d.get("conjuge_nome") else "Não informado", est)],
+        [cel("Imóvel Rural", d.get("imovel_nome", ""), est), cel("Município / UF", f"{d.get('imovel_municipio', '')}/{d.get('imovel_uf', 'MG')}", est), cel("Status Triagem", res["status_geral"], est)],
+        [cel("Total de Pendências", str(cnt["total"]), est), cel("Vencidos / Reprovados / Ressalvas", f"{cnt['vencidos']} venc. | {cnt['reprovados']} repr. | {cnt['ressalvas']} ress.", est), cel("Obrig. Faltantes / Imped.", f"{cnt['faltantes']} falt. | {cnt['impedimentos']} imp.", est)],
+    ], [LARGURA_UTIL * 0.36, LARGURA_UTIL * 0.30, LARGURA_UTIL * 0.34], est))
+    elems.append(Spacer(1, 6))
+
+    if not rel["itens"]:
+        elems.append(faixa_secao("2. RESULTADO DA CONFERÊNCIA", est))
+        elems.append(Spacer(1, 6))
+        elems.append(Paragraph("<b>NENHUMA PENDÊNCIA ENCONTRADA.</b> Todos os requisitos cadastrais e documentos obrigatórios conferidos estão em conformidade para prosseguimento e protocolo no Gov.br (Obter Crédito Fundiário).", est["corpo"]))
+    else:
+        elems.append(faixa_secao(f"2. LISTAGEM DETALHADA DE PENDÊNCIAS E MOTIVOS ({cnt['total']} ITENS)", est))
+        rows_p = [["Categoria / Grupo", "Documento / Item", "Motivo da Pendência", "Ação Necessária"]]
+        for it in rel["itens"]:
+            cat_grp = f"<b>{safe(it['categoria'])}</b><br/>{safe(it['grupo'])}"
+            doc_txt = safe(it["item"])
+            if it.get("arquivo") and it["arquivo"] not in ("-", "Não anexado"):
+                doc_txt += f"<br/><i>Arq.: {safe(it['arquivo'])}</i>"
+            rows_p.append([
+                Paragraph(cat_grp, est["pequeno"]),
+                Paragraph(doc_txt, est["pequeno"]),
+                Paragraph(safe(it["motivo_pendencia"]), est["pequeno"]),
+                Paragraph(safe(it["acao_recomendada"]), est["pequeno"]),
+            ])
+        elems.append(tabela_pb(
+            rows_p,
+            [2.8 * cm, 4.6 * cm, LARGURA_UTIL - 11.4 * cm, 4.0 * cm],
+            est, cabecalho_cinza=True, pad_v=2.8,
+        ))
+
+    local = f"{d.get('imovel_municipio') or emp_cfg.get('cidade_padrao', 'Poços de Caldas')}/{d.get('imovel_uf') or 'MG'}"
+    elems.extend(bloco_assinaturas(est, local, [
+        (d.get("ater_tecnico") or emp_cfg.get("nome_fantasia", ""), d.get("ater_registro", ""), "Analista / Responsável Técnico"),
+        (d.get("beneficiario_nome", ""), fmt_doc(d.get("beneficiario_cpf", "")), "Ciente — Beneficiário Proponente"),
+    ]))
+    return elems
+
+
 def gerar_pdf_pncf_bytes(dossie, docs_selecionados, docs_anexados=None, empresa_cfg=None):
     emp = empresa_cfg or EMPRESA
     est = criar_estilos_pb()
@@ -708,6 +773,7 @@ def gerar_pdf_pncf_bytes(dossie, docs_selecionados, docs_anexados=None, empresa_
         DOCS_PDF_DISPONIVEIS[5]: doc_intencao_venda_pncf,
         DOCS_PDF_DISPONIVEIS[6]: doc_croqui_pncf,
         DOCS_PDF_DISPONIVEIS[7]: doc_os_recibo_pncf,
+        DOCS_PDF_DISPONIVEIS[8]: doc_relatorio_pendencias_pncf,
     }
     story = []
     sel = [s for s in (docs_selecionados or []) if s in mapa] or [DOCS_PDF_DISPONIVEIS[0]]

@@ -1,5 +1,5 @@
 # ============================================================================
-# ARQUIVO: config.py (Versão 2.0 PNCF — Regularize Assessoria Rural)
+# ARQUIVO: config.py (Versão 4.0 PNCF — Regularize Assessoria Rural)
 # O QUE ESTE ARQUIVO FAZ:
 #   Centraliza TODAS as configurações do Sistema Ágil de Cadastro, Análise e
 #   Montagem de Projeto Técnico do Programa Nacional de Crédito Fundiário
@@ -14,6 +14,7 @@ EMPRESA = {
     'telefones': '(35) 99911-4482 / (32) 99911-6790',
     'email': 'regularizesulmg@gmail.com',
     'email_matriz': 'regularizeassessoriarural@gmail.com',
+    'sede_padrao': 'POÇOS DE CALDAS (MG)',
     'cidade_padrao': 'Poços de Caldas',
     'uf_padrao': 'MG',
     'registro_cet': '',
@@ -36,7 +37,8 @@ SEDES_REGULARIZE = {
     },
     'POÇOS DE CALDAS (MG)': {
         'rotulo': 'Poços de Caldas (MG)',
-        'cidade_padrao': 'Poços de Caldas',
+        'sede_padrao': 'POÇOS DE CALDAS (MG)',
+    'cidade_padrao': 'Poços de Caldas',
         'uf': 'MG',
         'raio_km': 100,
     },
