@@ -1,4 +1,14 @@
-streamlit
-supabase
-pandas
-google-genai
+# ============================================================================
+# Sistema Ágil de Cadastro, Análise e Projeto Técnico PNCF — Regularize v2.0
+# Compatível com Python 3.12 / 3.13 / 3.14 no Streamlit Community Cloud
+# ============================================================================
+streamlit>=1.38.0
+pandas>=2.0.0
+sqlalchemy>=2.0.0
+psycopg[binary]>=3.2.0
+openpyxl>=3.1.2
+reportlab>=4.2.0
+Pillow>=10.0.0
+pypdf>=5.0.0
+folium>=0.17.0
+streamlit-folium>=0.22.0
